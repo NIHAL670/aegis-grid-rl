@@ -26,7 +26,10 @@ class Settings(BaseSettings):
     eval_key: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
     experiment_workers: int = 2
-    max_sessions: int = 16
+    # (the active-session limit is a runtime setting: PUT /api/v1/system/config)
+    # directory with the built frontend (single-container deployments such as
+    # Hugging Face Spaces); unset => API only (nginx serves the UI in Compose)
+    static_dir: str | None = None
 
     @field_validator("jwt_secret")
     @classmethod

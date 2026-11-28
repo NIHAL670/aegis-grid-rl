@@ -9,3 +9,4 @@ dist/
 compose-*.log
 compose-smoke-state.json
 *.tsbuildinfo
+.env.space

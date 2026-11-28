@@ -1,6 +1,7 @@
 """End-to-end smoke test of the Docker Compose stack, through the nginx front door.
 
     python scripts/compose_smoke.py [--base http://localhost:8080] [--phase main|persist]
+    python scripts/compose_smoke.py --base https://<space>.hf.space --env-file .env.space            --expect-db sqlite --expect-bus memory          # verify a Hugging Face deployment
 
 phase "main":    backends, auth/roles, simulation -> oracle verification,
                  WebSocket stream + resume through nginx, hidden seeds,
@@ -21,6 +22,18 @@ import websockets
 
 STATE_FILE = "compose-smoke-state.json"
 results = []
+KEYS = {"admin": "dev-admin-key", "researcher": "dev-researcher-key", "verifier": "dev-verifier-key"}
+EXPECT = {"db": "postgresql", "bus": "redis"}
+
+
+def load_keys(env_file):
+    """Read role keys from an env file holding AEGIS_API_KEYS=name:role:key,..."""
+    with open(env_file, encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("AEGIS_API_KEYS="):
+                for item in line.split("=", 1)[1].strip().split(","):
+                    _, role, key = item.split(":", 2)
+                    KEYS[role] = key
 
 
 def check(name, cond, detail=""):
@@ -72,15 +85,15 @@ async def ws_rejects(base, sid, token):
 def main_phase(base):
     c = httpx.Client(base_url=base, timeout=60)
     h = c.get("/api/v1/health").json()
-    check("health ok through nginx", h["status"] == "ok", h)
-    H, tok = login(c, "dev-admin-key")
-    R, rtok = login(c, "dev-researcher-key")
-    V, _ = login(c, "dev-verifier-key")
+    check("health ok via front door", h["status"] == "ok", h)
+    H, tok = login(c, KEYS["admin"])
+    R, rtok = login(c, KEYS["researcher"])
+    V, _ = login(c, KEYS["verifier"])
     info = c.get("/api/v1/system/info", headers=H).json()
-    check("database backend is postgresql", info["database_backend"] == "postgresql", info["database_backend"])
-    check("event bus backend is redis", info["event_bus_backend"] == "redis", info["event_bus_backend"])
+    check("database backend is %s" % EXPECT["db"], info["database_backend"] == EXPECT["db"], info["database_backend"])
+    check("event bus backend is %s" % EXPECT["bus"], info["event_bus_backend"] == EXPECT["bus"], info["event_bus_backend"])
     check("hidden evaluation enabled", info["hidden_eval_enabled"] is True)
-    check("SPA served by nginx", "<div id=\"root\">" in c.get("/").text)
+    check("SPA served", "<div id=\"root\">" in c.get("/").text)
     check("SPA deep link falls back to index.html", "<div id=\"root\">" in c.get("/replay?episode=x").text)
     check("OpenAPI docs proxied", c.get("/openapi.json").status_code == 200)
     check("unauthenticated request rejected", c.get("/api/v1/agents").status_code == 401)
@@ -94,7 +107,7 @@ def main_phase(base):
     for _ in range(5):
         c.post("/api/v1/simulations/%s/step" % sid, headers=R)
     ts = asyncio.run(ws_frames(base, sid, rtok, 2, 4))
-    check("websocket backlog + resume via nginx (since=2)", ts == [2, 3, 4, 5], ts)
+    check("websocket backlog + resume (since=2)", ts == [2, 3, 4, 5], ts)
     check("websocket rejects invalid token", asyncio.run(ws_rejects(base, sid, "bad")))
     c.post("/api/v1/simulations/%s/start" % sid, json={"speed": 60}, headers=R)
     live = asyncio.run(ws_frames(base, sid, rtok, 6, 10))
@@ -146,13 +159,13 @@ def persist_phase(base):
     with open(STATE_FILE) as fh:
         st = json.load(fh)
     wait(c, "/api/v1/health", {}, lambda j: j.get("status") == "ok", timeout=120)
-    H, _ = login(c, "dev-admin-key")
+    H, _ = login(c, KEYS["admin"])
     check("episode count survived backend restart",
           c.get("/api/v1/episodes", headers=H).json()["total"] == st["episodes"])
     check("episode retrievable after restart", c.get("/api/v1/episodes/%s" % st["episode"], headers=H).status_code == 200)
     exp = c.get("/api/v1/experiments/%s" % st["experiment"], headers=H).json()
     check("experiment survived restart", exp["status"] == "finished" and exp["done"] == 6)
-    V, _ = login(c, "dev-verifier-key")
+    V, _ = login(c, KEYS["verifier"])
     rep = c.post("/api/v1/verification/episodes/%s" % st["episode"], headers=V).json()
     check("stored episode re-verifies after restart", rep["verdict"] == "accepted")
     print("\n%d checks passed" % len(results))
@@ -162,5 +175,15 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8080")
     ap.add_argument("--phase", default="main", choices=["main", "persist"])
+    ap.add_argument("--env-file", help="file with AEGIS_API_KEYS=... (e.g. .env.space)")
+    ap.add_argument("--expect-db", default="postgresql")
+    ap.add_argument("--expect-bus", default="redis")
     a = ap.parse_args()
+    if a.env_file:
+        load_keys(a.env_file)
+    EXPECT.update(db=a.expect_db, bus=a.expect_bus)
+    if a.phase == "main" and a.env_file:
+        c0 = httpx.Client(base_url=a.base, timeout=60)
+        r0 = c0.post("/api/v1/auth/token", json={"api_key": "dev-admin-key"})
+        check("development keys are rejected in this deployment", r0.status_code == 401, r0.status_code)
     (main_phase if a.phase == "main" else persist_phase)(a.base)

@@ -568,7 +568,40 @@ def create_app(settings: Settings | None = None):
             await st().bus.unsubscribe("exp:" + eid, q)
 
     app.include_router(r)
+    if settings.static_dir:
+        mount_spa(app, settings.static_dir)
     return app
+
+
+def mount_spa(app, static_dir):
+    """Serve the built single-page app from the API process (one-port hosts).
+
+    Registered after every API route, so it can never shadow one. Hashed build
+    assets are served from /assets; any other existing file inside the build
+    directory is served as-is; everything else falls back to index.html for
+    client-side routing. Unknown /api paths still return a JSON 404, and paths
+    resolving outside the build directory are never served.
+    """
+    import os
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    root = os.path.realpath(static_dir)
+    index = os.path.join(root, "index.html")
+    if not os.path.isfile(index):
+        raise RuntimeError("AEGIS_STATIC_DIR has no index.html: %s" % root)
+    assets = os.path.join(root, "assets")
+    if os.path.isdir(assets):
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404, "not found")
+        candidate = os.path.realpath(os.path.join(root, path))
+        if path and candidate.startswith(root + os.sep) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 def iso(d):

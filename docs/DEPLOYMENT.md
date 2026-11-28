@@ -70,6 +70,43 @@ the PowerShell session first:
 $env:Path = "$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin;" + $env:Path
 ```
 
+## Hugging Face Spaces (free, single container)
+
+`deploy/huggingface/Dockerfile` builds one image in which FastAPI serves both
+`/api` and the built React app on port 7860 (`AEGIS_STATIC_DIR`). Hashed
+assets are served from `/assets`, other paths fall back to `index.html`, and
+unknown `/api` paths still return JSON 404s.
+
+```powershell
+pip install huggingface_hub
+hf auth login                          # paste a WRITE token yourself
+python scripts/deploy_hf_space.py      # creates <you>/aegis-grid-rl and uploads
+```
+
+On first run the script does three things:
+
+1. Generates strong production secrets into `.env.space`. The file is
+   gitignored and never uploaded. Sign in to the UI with the key after
+   `admin:admin:` in that file.
+2. Stores the secrets as encrypted Space secrets.
+3. Uploads a clean build context.
+
+Hugging Face then builds the image, which takes about 5–10 minutes the first
+time. Re-running redeploys with the same secrets; `--rotate-secrets` issues
+new ones.
+
+Verify the live Space:
+
+```powershell
+python scripts/compose_smoke.py --base https://<you>-aegis-grid-rl.hf.space --env-file .env.space --expect-db sqlite --expect-bus memory
+```
+
+**Limits of the free tier:**
+
+- The disk is ephemeral, so episodes reset when the Space restarts or sleeps
+  (after about 48 h without visitors).
+- There is no PostgreSQL or Redis; use Compose for persistent deployments.
+
 ## Hardening checklist
 
 - Replace `AEGIS_JWT_SECRET`, `AEGIS_API_KEYS` and `POSTGRES_PASSWORD`. The
