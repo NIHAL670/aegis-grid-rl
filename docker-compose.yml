@@ -1,0 +1,57 @@
+name: aegis
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aegis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aegis-dev-password}
+      POSTGRES_DB: aegis
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis -d aegis"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    environment:
+      AEGIS_DATABASE_URL: postgresql+psycopg://aegis:${POSTGRES_PASSWORD:-aegis-dev-password}@postgres:5432/aegis
+      AEGIS_REDIS_URL: redis://redis:6379/0
+      AEGIS_JWT_SECRET: ${AEGIS_JWT_SECRET:-dev-insecure-jwt-secret-change-me}
+      AEGIS_API_KEYS: ${AEGIS_API_KEYS:-admin:admin:dev-admin-key,researcher:researcher:dev-researcher-key,verifier:verifier:dev-verifier-key}
+      AEGIS_EVAL_KEY: ${AEGIS_EVAL_KEY:-}
+      AEGIS_EXPERIMENT_WORKERS: ${AEGIS_EXPERIMENT_WORKERS:-2}
+      AEGIS_CORS_ORIGINS: http://localhost:8080
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:8080:80"
+
+  # one-shot test runner: `docker compose run --rm tests`
+  tests:
+    build: ./backend
+    profiles: ["test"]
+    command: ["python", "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider"]
+
+volumes:
+  pgdata:

@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.db
+*.db-*
+.hypothesis/
+.pytest_cache/
+node_modules/
+dist/
+compose-*.log
+compose-smoke-state.json
+*.tsbuildinfo
