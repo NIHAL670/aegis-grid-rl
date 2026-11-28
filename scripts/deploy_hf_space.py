@@ -114,6 +114,10 @@ def main():
             sys.exit("%s is missing %s (use --rotate-secrets)" % (SECRET_FILE, ", ".join(missing)))
 
     api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True, private=args.private)
+    # create_repo(exist_ok=True) never changes an existing Space's visibility,
+    # and accounts can default new repos to private: set it explicitly.
+    api.update_repo_settings(space, private=args.private, repo_type="space")
+    print("visibility:", "private" if args.private else "public")
     for k in SECRET_KEYS:
         api.add_space_secret(space, k, values[k], description="AEGIS production secret")
     with tempfile.TemporaryDirectory() as tmp:
